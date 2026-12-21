@@ -1,7 +1,7 @@
 // Offline helper: keeps the app's own files on the phone, so it opens without signal.
 // The PDF reader is inside index.html, and chord sheets are opened from the phone, never fetched.
 // VERSION changes with every publish (tools/publish.sh stamps it); a new version replaces the old cache.
-const VERSION = "8d31d72";
+const VERSION = "d5e5c91";
 const CACHE = "chord-scroller-" + VERSION;
 const FILES = ["./", "./index.html", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png",
                "./icons/maskable-192.png", "./icons/maskable-512.png", "./icons/apple-touch-icon.png"];

@@ -37,11 +37,30 @@
 
   #viewer { position:absolute; top:var(--barh); left:0; right:0; bottom:0; }
   #scroller { position:absolute; inset:0; overflow-y:auto; overflow-anchor:none; }
+  #sheet { position:relative; width:max-content; min-width:100%; }
   #pages { display:flex; flex-direction:column; align-items:flex-start; gap:12px; padding:16px 12px 75vh; }
   /* auto margins centre a page that fits; a page zoomed wider than the screen starts at the left edge and pans */
   #pages canvas { background:#fff; box-shadow:0 2px 12px #0009; display:block; margin:0 auto; flex:none; }
   body.dark #pages canvas { filter:invert(1) hue-rotate(180deg); }
   body.dragover #viewer { outline:4px dashed var(--accent); outline-offset:-10px; }
+
+  /* start and end lines: placed by drawLines(); the tab sits outside the music being played, and stays in view when panning */
+  .dim { position:absolute; left:0; right:0; background:var(--bg); opacity:.5; pointer-events:none; }
+  #dimTop { top:0; }
+  #dimEnd { bottom:0; }
+  .mark { position:absolute; left:0; right:0; height:0; display:flex; justify-content:flex-end; align-items:flex-start; pointer-events:none; }
+  #startLine { --c:#5fd39a; }
+  #endLine { --c:#ff8f80; }
+  .mark.set::before { content:""; position:absolute; left:0; right:0; top:-1px; border-top:2px solid var(--c); }
+  .tab { position:sticky; right:12px; flex:none; display:flex; align-items:center; height:32px; padding:0 10px; border:1px solid var(--c); border-radius:8px;
+         background:var(--panel); color:var(--c); font-weight:600; white-space:nowrap; opacity:.75; pointer-events:auto; cursor:ns-resize;
+         touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
+  .mark.set .tab, .tab:hover { opacity:1; }
+  .tab button { display:none; align-self:stretch; margin:0 -10px 0 8px; padding:0 10px; border:0; border-left:1px solid var(--c); border-radius:0; background:none; color:inherit; }
+  .mark.set .tab button { display:block; }
+  body.touch .tab { height:44px; }
+  body.touch .tab button { min-width:44px; }
+  body.playing .tab { display:none; }
 
   #guide { position:absolute; left:0; right:0; height:0; border-top:2px solid var(--accent); opacity:.55; pointer-events:none; display:none; }
   #guide::before { content:"\25B6"; position:absolute; left:4px; top:-11px; color:var(--accent); font-size:14px; }
@@ -117,7 +136,7 @@
   </div>
   <div class="grp">
     <button id="play" type="button" title="Space">&#9654; Play</button>
-    <button id="stop" type="button" title="Esc: stop and go back to the top">&#9632; Top</button>
+    <button id="stop" type="button" title="Esc: stop and go back to the start of the music">&#9632; Top</button>
   </div>
   <div class="grp opt">
     <label class="chk"><input id="optGuide" type="checkbox" checked> Guide</label>
@@ -133,18 +152,25 @@
 </div>
 
 <div id="viewer">
-  <div id="scroller"><div id="pages"></div></div>
+  <div id="scroller"><div id="sheet">
+    <div id="pages"></div>
+    <div id="dimTop" class="dim hidden"></div>
+    <div id="dimEnd" class="dim hidden"></div>
+    <div id="startLine" class="mark hidden"><div class="tab" title="Drag to where the music starts">&#8597; Start<button type="button" title="Clear the start line" aria-label="Clear the start line">&#10005;</button></div></div>
+    <div id="endLine" class="mark hidden"><div class="tab" title="Drag to where the music ends">&#8597; End<button type="button" title="Clear the end line" aria-label="Clear the end line">&#10005;</button></div></div>
+  </div></div>
   <div id="guide"></div>
   <div id="drop">
     <h1>Chord Scroller</h1>
     <div class="big keyhelp">Drop a PDF anywhere, or press <b>Open PDF</b>.</div>
     <div class="big touchhelp">Tap <b>Open PDF</b> to pick a chord sheet.</div>
     <div>Set the song's length, then press Play. It counts 3, 2, 1, GO, then scrolls the whole sheet in that time.</div>
+    <div>Notes before or after the music? Drag the <b>Start</b> and <b>End</b> tabs on the sheet to leave them out. &#10005; clears a line.</div>
     <div><b>Use single-column sheets.</b> Sheets with two columns side by side won't scroll in the right order.</div>
     <table class="keyhelp">
       <tr><td><kbd>Space</kbd></td><td>Play / pause</td></tr>
       <tr><td><kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>Speed up / slow down 5%</td></tr>
-      <tr><td><kbd>Esc</kbd></td><td>Stop and go back to the top</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Stop and go back to the start</td></tr>
       <tr><td><kbd>-</kbd> <kbd>=</kbd></td><td>Zoom out / in</td></tr>
       <tr><td><kbd>F</kbd></td><td>Fullscreen</td></tr>
     </table>
@@ -163,7 +189,7 @@
 <dialog id="lenDlg" aria-labelledby="lenTitle">
   <form method="dialog">
     <h2 id="lenTitle">How long is the song?</h2>
-    <p>The whole sheet scrolls in this time.</p>
+    <p>The sheet scrolls in this time: all of it, or from your Start line to your End line.</p>
     <div class="fields">
       <label>Minutes<input id="lenMin" type="text" inputmode="numeric" autocomplete="off" maxlength="6" autofocus></label>
       <b>:</b>
@@ -203,7 +229,10 @@
     y: 0,                         // the reading line's place on the sheet, as last drawn
     len: 0,                       // the song's length in seconds; 0 = not set yet
     trim: 1, zoomIdx: innerWidth > innerHeight ? 2 : 6,
-    ink: null, m: null, renderToken: 0, wake: null
+    ink: null,                    // the sheet's first and last lines, found by findInk()
+    start: null, end: null,       // the lines the user has set. All of these are places: { page (from 0), y: how far down it, 0-1 }
+    fromStart: false,             // a line has just been moved: Play goes to the start
+    m: null, renderToken: 0, wake: null
   };
 
   // ---------- pdf.js (embedded, so it works fully offline) ----------
@@ -245,15 +274,20 @@
   // Length and speed belong to one song: a new song starts with no length, at 100%.
   function applySong(s) {
     st.len = 0; st.trim = 1;
+    st.start = savedPlace(s && s.start); st.end = savedPlace(s && s.end);
+    if (st.start && st.end && !before(st.start, st.end)) st.start = st.end = null;
     if (s && s.lenSecs != null) { st.len = s.lenSecs; st.trim = s.trim || 1; }
     // Saved by the BPM version: it stored a length for every song, but it was only chosen if pacing was by length.
     else if (s && s.mode === "len") { st.len = Math.round(parseLen(s.len)); st.trim = s.trim || 1; }
     applySettings(s);
   }
+  const before = (a, b) => a.page < b.page || (a.page === b.page && a.y < b.y);
+  // a saved line, unless it can't be on this sheet (another PDF with the same name)
+  const savedPlace = (p) => (p && Number.isInteger(p.page) && p.page >= 0 && p.page < st.doc.numPages && p.y >= 0 && p.y <= 1 ? p : null);
   function save() {
     const s = currentSettings();
     store("chordscroller:last", s);
-    if (st.name) store("chordscroller:file:" + st.name, { ...s, lenSecs: st.len, trim: st.trim });
+    if (st.name) store("chordscroller:file:" + st.name, { ...s, lenSecs: st.len, trim: st.trim, start: st.start, end: st.end });
   }
   function syncUi() {
     ui.len.textContent = st.len ? fmtLen(st.len) : "Set";
@@ -306,17 +340,23 @@
     if (dlg.open) dlg.close();
     const lib = await pdfjsReady;
     const data = new Uint8Array(await file.arrayBuffer());
+    let doc;
     try {
-      st.doc = await lib.getDocument({ data }).promise;
+      doc = await lib.getDocument({ data }).promise;
     } catch (e) { alert("Couldn't open that PDF: " + e.message); return; }
+    const ink = await findInk(doc);
+    // swap songs in one go, so nothing is saved or measured half in one and half in the other
+    pause(); endDrag();
+    if (dlg.open) dlg.close();
+    pagesEl.replaceChildren(); measure();
+    st.doc = doc; st.ink = ink;
     st.name = file.name;
     ui.fname.textContent = file.name;
     ui.fname.title = file.name;
     document.title = file.name.replace(/\.pdf$/i, "") + " | Chord Scroller";
     applySong(load("chordscroller:file:" + file.name));
-    st.ink = await findInk(st.doc);
     document.body.classList.add("loaded");
-    await render(0);
+    await render();
     resetToTop();
   }
 
@@ -368,7 +408,7 @@
     return blocks;
   }
 
-  async function render(keepFrac) {
+  async function render(keep) {        // keep: the place to leave under the reading line
     if (!st.doc) return;
     const token = ++st.renderToken;
     const width = Math.floor((scroller.clientWidth - 24) * ZOOMS[st.zoomIdx]);
@@ -391,8 +431,8 @@
     }
     pagesEl.replaceChildren(frag);
     measure();
-    if (keepFrac != null && st.m) {
-      st.pos = st.m.top + keepFrac * st.m.h - readOffset();
+    if (keep && st.m) {
+      st.pos = yOf(keep) - readOffset();
       applyScroll();
     }
     for (const j of jobs) {
@@ -401,14 +441,103 @@
     }
   }
 
-  function measure() {
-    const cs = pagesEl.querySelectorAll("canvas");
-    if (!cs.length) { st.m = null; return; }
-    const at = (p) => cs[p.page].offsetTop + cs[p.page].offsetHeight * p.y;
-    const top = at(st.ink.first);
-    st.m = { top, h: at(st.ink.last) - top };      // first line to last line
+  // a place on the sheet <-> pixels down it at the current zoom
+  const canvases = () => pagesEl.querySelectorAll("canvas");
+  function yOf(p) { const c = canvases()[p.page]; return c.offsetTop + c.offsetHeight * p.y; }
+  function placeAt(y) {
+    const cs = canvases();
+    let i = cs.length - 1;
+    while (i > 0 && cs[i].offsetTop > y) i--;
+    return { page: i, y: (y - cs[i].offsetTop) / cs[i].offsetHeight };     // outside 0-1 between pages
   }
-  const readOffset = () => scroller.clientHeight * READ_FRAC;
+
+  // st.m: the part that's played, from the start line (or the first line of the sheet) to the end line (or the last)
+  function measure() {
+    if (canvases().length) {
+      const top = yOf(st.start || st.ink.first);
+      st.m = { top, h: Math.max(1, yOf(st.end || st.ink.last) - top) };
+    } else st.m = null;
+    drawLines();
+  }
+
+  // ---------- start and end lines ----------
+  const marks = { start: $("startLine"), end: $("endLine") };
+  function drawLines() {
+    for (const k of ["start", "end"]) {
+      marks[k].classList.toggle("hidden", !st.m);
+      marks[k].classList.toggle("set", !!st[k]);
+    }
+    $("dimTop").classList.toggle("hidden", !st.m || !st.start);
+    $("dimEnd").classList.toggle("hidden", !st.m || !st.end);
+    if (!st.m) return;
+    const top = st.m.top, end = top + st.m.h;
+    marks.start.style.top = top + "px"; marks.end.style.top = end + "px";
+    $("dimTop").style.height = top + "px"; $("dimEnd").style.top = end + "px";
+    // the Start tab goes above its line, but never off the top of the sheet
+    const tab = marks.start.firstElementChild;
+    tab.style.transform = "translateY(" + Math.max(-tab.offsetHeight, canvases()[0].offsetTop - 14 - top) + "px)";
+  }
+  function moveLine(k, y) {
+    const cs = canvases(), last = cs[cs.length - 1], gap = cs[0].offsetHeight * 0.02;     // keeps the lines apart
+    let lo = cs[0].offsetTop, hi = last.offsetTop + last.offsetHeight;
+    if (k === "start") hi = Math.max(lo, yOf(st.end || st.ink.last) - gap);
+    else lo = Math.min(hi, yOf(st.start || st.ink.first) + gap);
+    const p = placeAt(clamp(y, lo, hi));
+    st[k] = { page: p.page, y: clamp(p.y, 0, 1) };
+    measure();
+  }
+
+  let drag = null;      // { k, id, tab, y0: where it was grabbed, y: where the pointer is, dy: from pointer to line, moved, t }
+  function dragLine() {
+    moveLine(drag.k, drag.y - $("sheet").getBoundingClientRect().top + drag.dy);
+  }
+  // held near the top or bottom of the screen, the sheet scrolls so the line can go further
+  function dragScroll(now) {
+    if (!drag) return;
+    const v = scroller.getBoundingClientRect(), zone = 56;
+    const top = Math.max(v.top, TOUCH ? $("bar").getBoundingClientRect().bottom : 0);
+    const up = drag.y < drag.y0 - 4 ? top + zone - drag.y : 0, down = drag.y > drag.y0 + 4 ? drag.y - (v.bottom - zone) : 0;
+    const by = up > 0 ? -Math.min(up, zone) : down > 0 ? Math.min(down, zone) : 0;
+    if (by && drag.moved && st.m) {
+      st.pos = clamp(Math.max(0, st.pos) + by * 14 * Math.min(0.05, (now - drag.t) / 1000), 0, scroller.scrollHeight - scroller.clientHeight);
+      applyScroll();
+      dragLine();
+    }
+    drag.t = now;
+    requestAnimationFrame(dragScroll);
+  }
+  function endDrag() {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    if (d.moved) { st.fromStart = true; save(); }
+  }
+  for (const k of ["start", "end"]) {
+    const tab = marks[k].firstElementChild;
+    tab.addEventListener("pointerdown", (e) => {
+      if (drag || !st.m || e.button || e.target.closest("button")) return;
+      e.preventDefault();
+      tab.setPointerCapture(e.pointerId);
+      const line = marks[k].getBoundingClientRect().top;
+      drag = { k, id: e.pointerId, y0: e.clientY, y: e.clientY, dy: line - e.clientY, moved: false, t: performance.now() };
+      requestAnimationFrame(dragScroll);
+    });
+    tab.addEventListener("pointermove", (e) => {
+      if (!drag || drag.id !== e.pointerId) return;
+      drag.y = e.clientY;
+      if (Math.abs(drag.y - drag.y0) > 3) drag.moved = true;       // a tap isn't a drag
+      if (drag.moved && st.m) dragLine();
+    });
+    for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      tab.addEventListener(t, (e) => { if (drag && drag.id === e.pointerId) endDrag(); });
+    }
+    tab.addEventListener("click", (e) => e.stopPropagation());     // not a tap on the page: don't play
+    tab.querySelector("button").onclick = () => { st[k] = null; st.fromStart = true; measure(); save(); };
+  }
+
+  // how far down the screen the reading line is; changed only by relayout(), which keeps the music under it
+  let readOff = scroller.clientHeight * READ_FRAC;
+  const readOffset = () => readOff;
   const startPos = () => (st.m ? st.m.top - readOffset() : 0);
 
   // ---------- scrolling ----------
@@ -423,7 +552,8 @@
     st.y = st.pos + readOffset();
     guide.style.top = clamp(st.y - scroller.scrollTop, 0, scroller.clientHeight) + "px";
   }
-  function resetToTop() {
+  function resetToTop() {             // the start line, or the sheet's first line
+    st.fromStart = false;
     st.pos = startPos();
     applyScroll();
   }
@@ -441,7 +571,9 @@
   scroller.addEventListener("scroll", () => {
     if (Math.abs(scroller.scrollTop - st.expected) > 0.5) {
       byHand(); hand.moved = true;
-      st.pos = scroller.scrollTop > 0 ? scroller.scrollTop : startPos();
+      st.fromStart = false;
+      // at the very top the reading line can still be below the start: count that as being at the start
+      st.pos = scroller.scrollTop > 0 ? scroller.scrollTop : Math.min(0, startPos());
       st.expected = scroller.scrollTop;
       updateGuide();
     }
@@ -456,6 +588,7 @@
     const dt = Math.max(0, (now - st.lastT) / 1000);
     st.lastT = Math.max(st.lastT, now);
     const end = st.m.top + st.m.h - readOffset();
+    if (st.pos > end) { pause(); return; }        // moved past the end by hand: stop, but don't pull it back
     st.pos = Math.min(end, st.pos + pxPerSec() * dt);
     applyScroll();
     if (st.pos >= end) { pause(); return; }
@@ -475,7 +608,10 @@
   function play() {
     if (!st.doc || st.playing || st.counting) return;
     if (!st.len) { askLen(true); return; }
-    if (st.m && st.pos + readOffset() >= st.m.top + st.m.h - 1) resetToTop();
+    endDrag();
+    // Play carries on from where the sheet is, unless that's outside the part to play
+    const y = st.pos + readOffset();
+    if (st.m && (st.fromStart || y < st.m.top - 1 || y >= st.m.top + st.m.h - 1)) resetToTop();
     st.counting = true; setPlayLabel();
     const at = (secs, fn) => st.timers.push(setTimeout(fn, secs * 1000));
     showCount("3");
@@ -505,25 +641,28 @@
   function releaseWake() { try { st.wake && st.wake.release(); } catch (e) {} st.wake = null; }
 
   // ---------- zoom / resize ----------
-  function playheadFrac() { return st.m ? (st.y - st.m.top) / st.m.h : 0; }
+  const playhead = () => (st.m ? placeAt(st.y) : null);
   function zoom(d) {
     const ni = clamp(st.zoomIdx + d, 0, ZOOMS.length - 1);
     if (ni === st.zoomIdx) return;
     st.zoomIdx = ni; save();
-    render(playheadFrac());
+    render(playhead());
   }
   let resizeT = null;
-  new ResizeObserver(() => {
-    const frac = playheadFrac();
+  function relayout() {
+    const keep = playhead();
     document.documentElement.style.setProperty("--barh", $("bar").offsetHeight + "px");
+    readOff = scroller.clientHeight * READ_FRAC;
     if (!st.m) return;
     measure();                                  // the sheet has moved with the toolbar's height
-    st.pos = st.m.top + frac * st.m.h - readOffset();
+    st.pos = yOf(keep) - readOffset();
     applyScroll();
-  }).observe($("bar"));
+  }
+  const layoutWatch = new ResizeObserver(relayout);
+  layoutWatch.observe($("bar")); layoutWatch.observe(scroller);
   new ResizeObserver(() => {
     clearTimeout(resizeT);
-    resizeT = setTimeout(() => { if (st.doc) render(playheadFrac()); }, 200);
+    resizeT = setTimeout(() => { if (st.doc) render(playhead()); }, 200);
   }).observe(document.body);
 
   // ---------- wiring ----------
