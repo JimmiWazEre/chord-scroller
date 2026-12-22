@@ -89,6 +89,12 @@
   #lenDlg .fields input { width:80px; font-size:28px !important; text-align:center; font-variant-numeric:tabular-nums; }
   #lenDlg .fields b { font-size:28px; padding-bottom:6px; }
   #lenDlg #lenErr { color:var(--accent); min-height:1.4em; text-align:center; }
+  #lenDlg .met { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:center; gap:8px 12px; margin:4px 0 8px; }
+  #lenDlg .met label { display:flex; flex-direction:column; align-items:center; gap:4px; color:var(--muted); font-size:12px; }
+  #lenDlg .met input[type="text"] { width:64px; font-size:20px !important; text-align:center; font-variant-numeric:tabular-nums; }
+  #lenDlg .bpmctl { display:flex; align-items:center; gap:4px; }
+  #lenDlg .bpmctl input { width:64px; }
+  #lenDlg .meton { flex-direction:row; align-items:center; padding-bottom:4px; }
   #lenDlg .btns { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
   #lenOk { background:var(--accent); color:#111; border-color:var(--accent); font-weight:700; }
   .hidden { display:none !important; }
@@ -269,6 +275,13 @@
       <b>:</b>
       <label>Seconds<input id="lenSec" type="text" inputmode="numeric" autocomplete="off" maxlength="2"></label>
     </div>
+    <div class="met">
+      <label>BPM
+        <span class="bpmctl"><button type="button" id="bpmDown" aria-label="Slower BPM">&minus;</button><input id="bpm" type="text" inputmode="numeric" autocomplete="off" maxlength="3"><button type="button" id="bpmUp" aria-label="Faster BPM">+</button></span>
+      </label>
+      <label>Beats per bar<input id="beats" type="text" inputmode="numeric" autocomplete="off" maxlength="2"></label>
+      <label class="meton"><input type="checkbox" id="metOn"> Metronome</label>
+    </div>
     <div id="lenErr" role="alert"></div>
     <div class="btns">
       <button id="lenCancel" type="button">Cancel</button>
@@ -303,6 +316,7 @@
     pos: 0, expected: 0, lastT: 0,
     y: 0,                         // the reading line's place on the sheet, as last drawn
     len: 0,                       // the song's length in seconds; 0 = not set yet
+    metBpm: 0, metBeats: 4, metOn: true,  // the metronome; metBpm 0 = not set. New field names: old saves used bpm/beats/click, ignore those.
     trim: 1, zoomIdx: innerWidth > innerHeight ? 2 : 6,
     ink: null,                    // the sheet's first and last lines, found by findInk()
     start: null, end: null,       // the lines the user has set. All of these are places: { page (from 0), y: how far down it, 0-1 }
@@ -349,6 +363,8 @@
   // Length and speed belong to one song: a new song starts with no length, at 100%.
   function applySong(s) {
     st.len = 0; st.trim = 1;
+    st.metBpm = 0; st.metBeats = 4; st.metOn = true;
+    if (s && s.metBpm) { const b = +s.metBpm; st.metBpm = Number.isInteger(b) && b >= 30 && b <= 300 ? b : 0; st.metBeats = clamp(+(s.metBeats) || 4, 1, 12); if (typeof s.metOn === "boolean") st.metOn = s.metOn; }
     st.start = savedPlace(s && s.start); st.end = savedPlace(s && s.end);
     if (st.start && st.end && !before(st.start, st.end)) st.start = st.end = null;
     if (s && s.lenSecs != null) { st.len = s.lenSecs; st.trim = s.trim || 1; }
@@ -362,10 +378,10 @@
   function save() {
     const s = currentSettings();
     store("chordscroller:last", s);
-    if (st.name) store("chordscroller:file:" + st.name, { ...s, lenSecs: st.len, trim: st.trim, start: st.start, end: st.end });
+    if (st.name) store("chordscroller:file:" + st.name, { ...s, lenSecs: st.len, trim: st.trim, start: st.start, end: st.end, metBpm: st.metBpm, metBeats: st.metBeats, metOn: st.metOn });
   }
   function syncUi() {
-    ui.len.textContent = st.len ? fmtLen(st.len) : "Set";
+    ui.len.textContent = st.len ? (st.metBpm && st.metOn ? fmtLen(st.len) + " · " + st.metBpm : fmtLen(st.len)) : "Set";
     ui.len.classList.toggle("unset", !st.len);
     ui.len.disabled = !st.doc;
     ui.trimv.textContent = Math.round(st.trim * 100) + "%";
@@ -374,13 +390,16 @@
   }
 
   // ---------- song length ----------
-  const dlg = $("lenDlg"), lenMin = $("lenMin"), lenSec = $("lenSec");
+  const dlg = $("lenDlg"), lenMin = $("lenMin"), lenSec = $("lenSec"), bpmEl = $("bpm"), beatsEl = $("beats"), metOnEl = $("metOn");
   let playAfter = false;
   function askLen(thenPlay) {
     if (!st.doc || dlg.open) return;
     playAfter = thenPlay;
     lenMin.value = st.len ? Math.floor(st.len / 60) : "";
     lenSec.value = st.len ? String(st.len % 60).padStart(2, "0") : "";
+    bpmEl.value = st.metBpm ? String(st.metBpm) : "";
+    beatsEl.value = String(st.metBeats);
+    metOnEl.checked = st.metOn;
     $("lenErr").textContent = "";
     $("lenOk").textContent = thenPlay ? "Play" : "Save";
     dlg.showModal();
@@ -394,15 +413,33 @@
     if (s.trim()) lenSec.value = s.trim();
     lenSec.focus(); lenSec.select();      // so the next digits replace the old seconds
   });
+  function stepBpm(d) {
+    const cur = bpmEl.value.trim();
+    bpmEl.value = String(clamp((/^\d+$/.test(cur) ? +cur : 120) + (cur ? d : 0), 30, 300));
+    bpmEl.focus(); bpmEl.select();
+  }
+  $("bpmDown").onclick = () => stepBpm(-1);
+  $("bpmUp").onclick = () => stepBpm(1);
   dlg.querySelector("form").addEventListener("submit", (e) => {
     const m = lenMin.value.trim(), s = lenSec.value.trim();
     const secs = /^\d*$/.test(m) && /^\d*$/.test(s) && +s < 60 ? +m * 60 + +s : 0;
-    if (!secs) {
-      e.preventDefault();
-      $("lenErr").textContent = "Enter minutes and seconds, such as 4:20.";
-      return;
+    const refuse = (msg) => { e.preventDefault(); $("lenErr").textContent = msg; };
+    if (!secs) return refuse("Enter minutes and seconds, such as 4:20.");
+    const bp = bpmEl.value.trim(), bt = beatsEl.value.trim();
+    let metBpm = 0;
+    if (bp) {
+      if (!/^\d+$/.test(bp) || +bp < 30 || +bp > 300) return refuse("Enter a BPM from 30 to 300, or leave it empty.");
+      metBpm = +bp;
     }
-    st.len = secs; syncUi(); save();
+    let metBeats = 4;
+    if (bt) {
+      if (!/^\d+$/.test(bt) || +bt < 1 || +bt > 12) return refuse("Enter beats per bar from 1 to 12, or leave it empty.");
+      metBeats = +bt;
+    }
+    const newlySet = metBpm && !st.metBpm;   // a BPM set for the first time turns the metronome on
+    st.len = secs; st.metBpm = metBpm; st.metBeats = metBeats;
+    st.metOn = newlySet ? true : metOnEl.checked;
+    syncUi(); save();
     if (playAfter) { playAfter = false; play(); }
   });
   $("lenCancel").onclick = () => dlg.close();
@@ -933,9 +970,51 @@
     playWasActive = active;
   }
 
+  // ---------- metronome (Web Audio clicks, no sound files) ----------
+  let actx = null, metTimer = null, metNext = 0, metBeat = 0, metNodes = [];
+  function ensureCtx() {
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.resume) actx.resume();
+    } catch (e) { actx = null; }
+    return actx;
+  }
+  function metClick(t, accent) {
+    const osc = actx.createOscillator(), g = actx.createGain();
+    osc.type = "sine"; osc.frequency.value = accent ? 2000 : 1200;
+    g.gain.setValueAtTime(0.4, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+    osc.connect(g); g.connect(actx.destination);
+    osc.start(t); osc.stop(t + 0.07);
+    metNodes.push(osc);
+  }
+  function metSchedule() {
+    if (!(st.metBpm >= 30 && st.metBpm <= 300)) return;   // a bad BPM must never loop forever
+    const beat = 60 / st.metBpm;
+    while (metNext < actx.currentTime) { metNext += beat; metBeat++; }   // missed beats (background tab): skip them, don't burst
+    while (metNext < actx.currentTime + 0.12) {
+      metClick(metNext, metBeat % st.metBeats === 0);
+      metNext += beat; metBeat++;
+    }
+  }
+  function metStart() {
+    if (!st.metBpm || !st.metOn) return;
+    if (!ensureCtx() || !actx) return;
+    metStop();
+    metBeat = 0; metNext = actx.currentTime + 0.05;
+    metSchedule();
+    metTimer = setInterval(metSchedule, 25);
+  }
+  function metStop() {
+    if (metTimer) { clearInterval(metTimer); metTimer = null; }
+    for (const n of metNodes) { try { n.stop(); } catch (e) {} }
+    metNodes = [];
+  }
+
   function play() {
     if (!st.doc || st.playing || st.counting) return;
     if (!st.len) { askLen(true); return; }
+    ensureCtx();   // sound is only allowed after a tap or click, so make it now
     endDrag();
     // Play carries on from where the sheet is, unless that's outside the part to play
     const y = st.pos + readOffset();
@@ -948,6 +1027,7 @@
     at(3, () => {
       showCount("GO", true);
       st.counting = false; st.playing = true; setPlayLabel();
+      metStart();   // the first click is at GO; the 3-2-1 count stays silent
       st.lastT = performance.now(); hand.moved = false;
       requestWake();
       requestAnimationFrame(tick);
@@ -956,6 +1036,7 @@
   }
   function clearTimers() { st.timers.forEach(clearTimeout); st.timers = []; countEl.className = ""; }
   function pause() {
+    metStop();
     clearTimers();
     st.playing = false; st.counting = false; setPlayLabel();
     releaseWake();
