@@ -99,7 +99,7 @@
   body.touch #drop .touchhelp { display:block; }
   body.touch #drop .keyhelp { display:none; }
   body.touch input, body.touch select, body.touch button { font-size:16px; }   /* smaller makes iOS zoom in on tap */
-  body.touch #fname { max-width:110px; }
+  body.touch #fname { max-width:70px; } /* keep the bar on one row in landscape, Sets button and all */
   body.touch .opt { display:none; }
   body.touch.showopts .opt { display:flex; }
   body.touch.showopts #optsBtn { border-color:var(--accent); color:var(--accent); }
@@ -126,6 +126,28 @@
   #songList .empty { color:var(--muted); padding:6px 2px; }
   body.touch .song { min-height:48px; padding:12px; }
   body.touch .song .remove { min-width:44px; min-height:44px; }
+  #setPanel { position:fixed; top:calc(var(--barh) + 8px); left:12px; right:12px; max-width:520px; z-index:9;
+              background:var(--panel); border:1px solid #444a55; border-radius:10px; padding:10px 12px;
+              max-height:60vh; overflow:auto; box-shadow:0 4px 16px #0008; }
+  #setPanel h2 { margin:2px 0 8px; font-size:16px; }
+  #setPanel h3 { margin:12px 0 8px; font-size:14px; }
+  #newSet { margin-bottom:10px; }
+  #setList, #setSongs { display:flex; flex-direction:column; gap:6px; }
+  .set { display:flex; align-items:center; gap:8px; padding:8px 10px; background:var(--panel2);
+         border:1px solid #444a55; border-radius:8px; cursor:pointer; min-height:36px; }
+  .set:hover { border-color:var(--accent); }
+  .set.open { border-color:var(--accent); }
+  .set .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .set-song { display:flex; align-items:center; gap:8px; padding:8px 10px; background:var(--panel2);
+              border:1px solid #444a55; border-radius:8px; cursor:pointer; min-height:36px; }
+  .set-song:hover { border-color:var(--accent); }
+  .set-song .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .set-song button { flex:none; }
+  .set-song.missing { opacity:.6; }
+  #setPanel .empty { color:var(--muted); padding:6px 2px; }
+  body.touch .set, body.touch .set-song { min-height:48px; padding:12px; }
+  body.touch .set-song button, body.touch .set button { min-width:44px; min-height:44px; }
+  #nextSong { background:var(--accent); color:#111; border-color:var(--accent); font-weight:700; }
   #drop li { margin:4px 0; }
 </style>
 </head>
@@ -135,6 +157,7 @@
   <div class="grp">
     <label><button id="openBtn" type="button">Open PDF</button></label>
     <button id="songsBtn" type="button">Songs</button>
+    <button id="setsBtn" type="button">Sets</button>
     <input id="file" type="file" accept="application/pdf,.pdf" class="hidden">
     <span id="fname"></span>
     <button id="optsBtn" type="button" title="Zoom and options">&#9881;</button>
@@ -152,6 +175,7 @@
   <div class="grp">
     <button id="play" type="button" title="Space">&#9654; Play</button>
     <button id="stop" type="button" title="Esc: stop and go back to the start of the music">&#9632; Top</button>
+    <button id="nextSong" type="button" class="hidden" title="Next song in the open set">&#9654; Next</button>
   </div>
   <div class="grp opt">
     <label class="chk"><input id="optGuide" type="checkbox" checked> Guide</label>
@@ -169,6 +193,13 @@
 <div id="songList" aria-label="Saved songs">
   <h2>Songs</h2>
   <div id="songItems"></div>
+</div>
+<div id="setPanel" class="hidden" aria-label="Set lists">
+  <h2>Sets</h2>
+  <button id="newSet" type="button">New set</button>
+  <div id="setList"></div>
+  <h3 id="openSetTitle"></h3>
+  <div id="setSongs"></div>
 </div>
 <div id="viewer">
   <div id="scroller"><div id="sheet">
@@ -399,35 +430,133 @@
       return all.sort((a, b) => (b.added || 0) - (a.added || 0));
     } catch (e) { return []; }
   };
+  let knownSongs = new Set();
   async function refreshSongs() {
     const box = $("songItems"); if (!box) return;
     const songs = await listSongs();
+    knownSongs = new Set(songs.map((s) => s.name));
     box.replaceChildren();
     if (!songs.length) {
       const d = document.createElement("div"); d.className = "empty";
-      d.textContent = "No songs saved yet. Open a PDF and it will appear here."; box.appendChild(d); return;
+      d.textContent = "No songs saved yet. Open a PDF and it will appear here."; box.appendChild(d);
+    } else {
+      for (const rec of songs) {
+        const el = document.createElement("div"); el.className = "song";
+        const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = rec.name; nm.title = rec.name;
+        const rm = document.createElement("button"); rm.type = "button"; rm.className = "remove"; rm.textContent = "Remove";
+        rm.onclick = async (e) => {
+          e.stopPropagation();
+          if (!confirm("Remove " + rec.name + " from the list? Your file won't be touched.")) return;
+          try { await idbRun("readwrite", (st2) => st2.delete(rec.name)); } catch (err) {}
+          refreshSongs();
+        };
+        el.onclick = () => openStored(rec.name);
+        el.append(nm);
+        if (openSet()) {   // while a set is open, each song can be added to it (duplicates allowed)
+          const ad = document.createElement("button"); ad.type = "button"; ad.className = "add"; ad.textContent = "Add";
+          ad.onclick = (e) => { e.stopPropagation(); addToOpenSet(rec.name); };
+          el.appendChild(ad);
+        }
+        el.appendChild(rm); box.appendChild(el);
+      }
     }
-    for (const rec of songs) {
-      const el = document.createElement("div"); el.className = "song";
-      const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = rec.name; nm.title = rec.name;
-      const rm = document.createElement("button"); rm.type = "button"; rm.className = "remove"; rm.textContent = "Remove";
-      rm.onclick = async (e) => {
-        e.stopPropagation();
-        if (!confirm("Remove " + rec.name + " from the list? Your file won't be touched.")) return;
-        try { await idbRun("readwrite", (st2) => st2.delete(rec.name)); } catch (err) {}
-        refreshSongs();
-      };
-      el.onclick = () => openStored(rec.name);
-      el.append(nm, rm); box.appendChild(el);
-    }
+    renderSets();
   }
   async function openStored(name) {
     let rec;
     try { rec = await idbRun("readonly", (st2) => st2.get(name)); } catch (e) { rec = null; }
-    if (!rec || !rec.bytes) { refreshSongs(); return; }
-    await openBytes(name, rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes));
+    if (!rec || !rec.bytes) { refreshSongs(); return false; }
+    return openBytes(name, rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes));
   }
-  const setListVisible = (show) => $("songList").classList.toggle("hidden", !show);
+
+  // ---------- set lists (tiny, so localStorage; the PDFs themselves stay in IndexedDB) ----------
+  const setsSaved = load("chordscroller:sets") || {};
+  let sets = (Array.isArray(setsSaved.sets) ? setsSaved.sets : []).filter((s) => s && typeof s.name === "string")
+    .map((s) => ({ name: s.name, songs: Array.isArray(s.songs) ? s.songs.filter((n) => typeof n === "string") : [] }));
+  let openSetName = typeof setsSaved.open === "string" && sets.some((s) => s.name === setsSaved.open) ? setsSaved.open : null;
+  let setIdx = -1;   // place of the loaded song in the open set; -1 = not in the open set
+  function saveSets() {
+    try { localStorage.setItem("chordscroller:sets", JSON.stringify({ sets, open: openSetName })); }
+    catch (e) { alert("Couldn't save your set lists on this device."); }
+  }
+  const openSet = () => sets.find((s) => s.name === openSetName) || null;
+  function addToOpenSet(name) {
+    const s = openSet(); if (!s) return;
+    s.songs.push(name); saveSets(); renderSets(); setPanelVisible(true);
+  }
+  function setPanelVisible(show) { if (show) $("songList").classList.add("hidden"); $("setPanel").classList.toggle("hidden", !show); }
+  function updateNext() {
+    const s = openSet(), btn = $("nextSong"); if (!btn) return;
+    const inSet = !!(s && st.doc && st.name && (setIdx >= 0 && s.songs[setIdx] === st.name || s.songs.includes(st.name)));
+    const cur = inSet ? (setIdx >= 0 && s.songs[setIdx] === st.name ? setIdx : s.songs.indexOf(st.name)) : -1;
+    btn.classList.toggle("hidden", !(inSet && cur >= 0 && cur < s.songs.length - 1));
+  }
+  function renderSets() {
+    const list = $("setList"), songsBox = $("setSongs"); if (!list || !songsBox) return;
+    list.replaceChildren();
+    if (!sets.length) {
+      const d = document.createElement("div"); d.className = "empty";
+      d.textContent = "No sets yet. Make one with New set."; list.appendChild(d);
+    }
+    for (const s of sets) {
+      const el = document.createElement("div"); el.className = "set" + (s.name === openSetName ? " open" : "");
+      const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = s.name; nm.title = s.name;
+      const ct = document.createElement("span"); ct.textContent = s.songs.length + (s.songs.length === 1 ? " song" : " songs");
+      el.append(nm, ct);
+      el.onclick = () => { openSetName = s.name; setIdx = -1; saveSets(); renderSets(); refreshSongs(); };
+      list.appendChild(el);
+    }
+    const s = openSet();
+    $("openSetTitle").textContent = s ? "In: " + s.name : "";
+    songsBox.replaceChildren();
+    if (!s) {
+      const d = document.createElement("div"); d.className = "empty";
+      d.textContent = "Open a set above to see its songs in order."; songsBox.appendChild(d);
+    } else if (!s.songs.length) {
+      const d = document.createElement("div"); d.className = "empty";
+      d.textContent = "No songs in this set yet. Use Add in the song list."; songsBox.appendChild(d);
+    } else {
+      s.songs.forEach((name, i) => {
+        const missing = knownSongs.size && !knownSongs.has(name);
+        const el = document.createElement("div"); el.className = "set-song" + (missing ? " missing" : "");
+        const nm = document.createElement("span"); nm.className = "nm";
+        nm.textContent = name + (missing ? " (missing)" : ""); nm.title = name;
+        const mk = (cls, txt, fn) => {
+          const b = document.createElement("button"); b.type = "button"; b.className = cls; b.textContent = txt;
+          b.onclick = (e) => { e.stopPropagation(); fn(); }; return b;
+        };
+        el.append(nm,
+          mk("up", "↑", () => { if (i > 0) { [s.songs[i - 1], s.songs[i]] = [s.songs[i], s.songs[i - 1]]; if (setIdx === i) setIdx = i - 1; else if (setIdx === i - 1) setIdx = i; saveSets(); renderSets(); } }),
+          mk("down", "↓", () => { if (i < s.songs.length - 1) { [s.songs[i + 1], s.songs[i]] = [s.songs[i], s.songs[i + 1]]; if (setIdx === i) setIdx = i + 1; else if (setIdx === i + 1) setIdx = i; saveSets(); renderSets(); } }),
+          mk("out", "Out", () => { s.songs.splice(i, 1); if (setIdx === i) setIdx = -1; else if (setIdx > i) setIdx--; saveSets(); renderSets(); updateNext(); }));
+        el.onclick = () => openSetSong(i);
+        songsBox.appendChild(el);
+      });
+    }
+    updateNext();
+  }
+  async function openSetSong(i) {
+    const s = openSet(); if (!s || i < 0 || i >= s.songs.length) return;
+    if (await openStored(s.songs[i])) { setIdx = i; updateNext(); }
+  }
+  async function nextInSet() {
+    const s = openSet(); if (!s || !st.name) return;
+    const cur = setIdx >= 0 && s.songs[setIdx] === st.name ? setIdx : s.songs.indexOf(st.name);
+    for (let i = cur + 1; i < s.songs.length; i++) {
+      if (await openStored(s.songs[i])) { setIdx = i; updateNext(); return; }   // skip songs no longer saved
+    }
+    setIdx = s.songs.length - 1; updateNext();   // nothing playable after this one
+  }
+  $("setsBtn").onclick = () => setPanelVisible($("setPanel").classList.contains("hidden"));
+  $("newSet").onclick = () => {
+    const name = (prompt("Name for the new set:") || "").trim();
+    if (!name) return;
+    if (sets.some((s) => s.name === name)) { openSetName = name; }
+    else { sets.push({ name, songs: [] }); openSetName = name; }
+    setIdx = -1; saveSets(); renderSets(); refreshSongs();
+  };
+  $("nextSong").onclick = () => nextInSet();
+  const setListVisible = (show) => { if (show) $("setPanel").classList.add("hidden"); $("songList").classList.toggle("hidden", !show); };
   $("songsBtn").onclick = () => setListVisible($("songList").classList.contains("hidden"));
 
   // Parse the PDF, then swap songs in one go, so nothing is saved or measured half in one and half in the other.
@@ -451,6 +580,11 @@
     save();   // straight away, in the current form, so old BPM settings never need converting again
     document.body.classList.add("loaded");
     setListVisible(false);
+    setPanelVisible(false);
+    const os = openSet();
+    if (!os || !os.songs.includes(name)) setIdx = -1;   // opened from the file picker or song list: first place in the set, if any
+    else if (setIdx < 0 || os.songs[setIdx] !== name) setIdx = os.songs.indexOf(name);
+    updateNext();
     await render();
     resetToTop();
     return true;
@@ -704,12 +838,19 @@
     countEl.textContent = txt;
     countEl.className = "show" + (go ? " go" : "");
   }
-  let listHiddenForPlay = false;
+  let listHiddenForPlay = false, setHiddenForPlay = false, playWasActive = false;
   function setPlayLabel() {
     ui.play.innerHTML = (st.playing || st.counting) ? "&#10074;&#10074; Pause" : "&#9654; Play";
     document.body.classList.toggle("playing", st.playing || st.counting);
-    if (st.playing || st.counting) { listHiddenForPlay = !$("songList").classList.contains("hidden"); setListVisible(false); }   // only remember it if it was showing; the toolbar (and its Songs button) slides away on phones
+    const active = st.playing || st.counting;
+    if (active && !playWasActive) {   // play just started: remember which panels were showing, and hide them (the toolbar slides away on phones)
+      listHiddenForPlay = !$("songList").classList.contains("hidden");
+      setHiddenForPlay = !$("setPanel").classList.contains("hidden");
+    }
+    if (active) { setListVisible(false); setPanelVisible(false); }
     else if (listHiddenForPlay) { listHiddenForPlay = false; setListVisible(true); }
+    if (!active && setHiddenForPlay) { setHiddenForPlay = false; setPanelVisible(true); }
+    playWasActive = active;
   }
 
   function play() {
@@ -789,7 +930,14 @@
     el.addEventListener("change", () => { syncUi(); save(); });
   }
   ui.len.onclick = () => askLen(false);
-  scroller.addEventListener("click", () => { if (ui.tap.checked && st.doc) toggle(); });
+  // A tap anywhere outside an open panel just closes it; the toolbar, the panels themselves and the length box keep their own taps.
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest || e.target.closest("#bar, #songList, #setPanel, #lenDlg")) return;
+    if (!$("songList").classList.contains("hidden") || !$("setPanel").classList.contains("hidden")) {
+      setListVisible(false); setPanelVisible(false); return;
+    }
+    if (e.target.closest("#scroller") && ui.tap.checked && st.doc) toggle();
+  });
 
   function toggleFs() {
     if (document.fullscreenElement) document.exitFullscreen();
