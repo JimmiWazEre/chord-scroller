@@ -108,10 +108,24 @@
   body.touch #pages { padding-top:calc(var(--barh) + 16px); }
   body.touch #drop { padding-top:calc(var(--barh) + 20px); }
   body.touch #bar { transition:transform .3s, opacity .3s; }
+  body.touch:not(.playing) #bar { transition:none; } /* snap back on pause: no half-slid toolbar to tap */
   body.touch.playing #bar { transform:translateY(-100%); opacity:0; pointer-events:none; }
   body.touch.playing #fpause { display:block; position:fixed; right:14px; bottom:calc(14px + env(safe-area-inset-bottom)); z-index:15;
                                 padding:12px 18px; border-radius:24px; background:var(--panel); border-color:var(--accent); opacity:.85; }
   #drop ul { text-align:left; margin:0; padding-left:20px; }
+  #songList { position:fixed; top:calc(var(--barh) + 8px); left:12px; right:12px; max-width:520px; z-index:9;
+              background:var(--panel); border:1px solid #444a55; border-radius:10px; padding:10px 12px;
+              max-height:60vh; overflow:auto; box-shadow:0 4px 16px #0008; }
+  #songList h2 { margin:2px 0 8px; font-size:16px; }
+  #songItems { display:flex; flex-direction:column; gap:6px; }
+  .song { display:flex; align-items:center; gap:8px; padding:8px 10px; background:var(--panel2);
+          border:1px solid #444a55; border-radius:8px; cursor:pointer; min-height:36px; }
+  .song:hover { border-color:var(--accent); }
+  .song .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .song .remove { flex:none; }
+  #songList .empty { color:var(--muted); padding:6px 2px; }
+  body.touch .song { min-height:48px; padding:12px; }
+  body.touch .song .remove { min-width:44px; min-height:44px; }
   #drop li { margin:4px 0; }
 </style>
 </head>
@@ -120,6 +134,7 @@
 <div id="bar">
   <div class="grp">
     <label><button id="openBtn" type="button">Open PDF</button></label>
+    <button id="songsBtn" type="button">Songs</button>
     <input id="file" type="file" accept="application/pdf,.pdf" class="hidden">
     <span id="fname"></span>
     <button id="optsBtn" type="button" title="Zoom and options">&#9881;</button>
@@ -151,6 +166,10 @@
   </div>
 </div>
 
+<div id="songList" aria-label="Saved songs">
+  <h2>Songs</h2>
+  <div id="songItems"></div>
+</div>
 <div id="viewer">
   <div id="scroller"><div id="sheet">
     <div id="pages"></div>
@@ -333,31 +352,116 @@
   $("lenCancel").onclick = () => dlg.close();
 
   // ---------- loading & rendering ----------
-  async function openFile(file) {
-    if (!file) return;
-    if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf") { alert("That doesn't look like a PDF."); return; }
+  // ---------- saved songs (IndexedDB: PDFs are too big for localStorage) ----------
+  let dbPromise = null;
+  function idbOpen() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((res, rej) => {
+      let req;
+      try { req = indexedDB.open("chord-scroller", 1); } catch (e) { rej(e); return; }
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains("songs"))
+          req.result.createObjectStore("songs", { keyPath: "name" });
+      };
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+      req.onblocked = () => rej(new Error("storage blocked"));
+    });
+    return dbPromise;
+  }
+  function idbRun(mode, fn) {
+    return idbOpen().then((db) => new Promise((res, rej) => {
+      let tx;
+      try { tx = db.transaction("songs", mode); } catch (e) { rej(e); return; }
+      let req;
+      try { req = fn(tx.objectStore("songs")); } catch (e) { rej(e); return; }
+      req.onsuccess = () => { if (mode === "readonly") res(req.result); };
+      req.onerror = () => rej(req.error);
+      if (mode === "readwrite") {   // a write can still fail when the transaction commits, so wait for that
+        tx.oncomplete = () => res(req.result);
+        tx.onabort = () => rej(tx.error || new Error("storage aborted"));
+        tx.onerror = () => rej(tx.error || req.error || new Error("storage error"));
+      }
+    }));
+  }
+  // Saving is best-effort: any failure still opens the PDF, and says it wasn't saved.
+  async function saveSong(name, data, file) {
+    try {
+      await idbRun("readwrite", (st2) => st2.put({
+        name, bytes: data, size: data.length,
+        lastModified: file ? file.lastModified || 0 : 0, added: Date.now()
+      }));
+    } catch (e) { alert(name + " wasn't saved, but you can still use it now."); }
+  }
+  const listSongs = async () => {
+    try {
+      const all = await idbRun("readonly", (st2) => st2.getAll()) || [];
+      return all.sort((a, b) => (b.added || 0) - (a.added || 0));
+    } catch (e) { return []; }
+  };
+  async function refreshSongs() {
+    const box = $("songItems"); if (!box) return;
+    const songs = await listSongs();
+    box.replaceChildren();
+    if (!songs.length) {
+      const d = document.createElement("div"); d.className = "empty";
+      d.textContent = "No songs saved yet. Open a PDF and it will appear here."; box.appendChild(d); return;
+    }
+    for (const rec of songs) {
+      const el = document.createElement("div"); el.className = "song";
+      const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = rec.name; nm.title = rec.name;
+      const rm = document.createElement("button"); rm.type = "button"; rm.className = "remove"; rm.textContent = "Remove";
+      rm.onclick = async (e) => {
+        e.stopPropagation();
+        if (!confirm("Remove " + rec.name + " from the list? Your file won't be touched.")) return;
+        try { await idbRun("readwrite", (st2) => st2.delete(rec.name)); } catch (err) {}
+        refreshSongs();
+      };
+      el.onclick = () => openStored(rec.name);
+      el.append(nm, rm); box.appendChild(el);
+    }
+  }
+  async function openStored(name) {
+    let rec;
+    try { rec = await idbRun("readonly", (st2) => st2.get(name)); } catch (e) { rec = null; }
+    if (!rec || !rec.bytes) { refreshSongs(); return; }
+    await openBytes(name, rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes));
+  }
+  const setListVisible = (show) => $("songList").classList.toggle("hidden", !show);
+  $("songsBtn").onclick = () => setListVisible($("songList").classList.contains("hidden"));
+
+  // Parse the PDF, then swap songs in one go, so nothing is saved or measured half in one and half in the other.
+  async function openBytes(name, data) {
     stopAll(true);
     if (dlg.open) dlg.close();
     const lib = await pdfjsReady;
-    const data = new Uint8Array(await file.arrayBuffer());
     let doc;
-    try {
-      doc = await lib.getDocument({ data }).promise;
-    } catch (e) { alert("Couldn't open that PDF: " + e.message); return; }
+    try { doc = await lib.getDocument({ data: new Uint8Array(data) }).promise; }
+    catch (e) { alert("Couldn't open that PDF: " + e.message); return false; }
     const ink = await findInk(doc);
-    // swap songs in one go, so nothing is saved or measured half in one and half in the other
     pause(); endDrag();
     if (dlg.open) dlg.close();
     pagesEl.replaceChildren(); measure();
     st.doc = doc; st.ink = ink;
-    st.name = file.name;
-    ui.fname.textContent = file.name;
-    ui.fname.title = file.name;
-    document.title = file.name.replace(/\.pdf$/i, "") + " | Chord Scroller";
-    applySong(load("chordscroller:file:" + file.name));
+    st.name = name;
+    ui.fname.textContent = name;
+    ui.fname.title = name;
+    document.title = name.replace(/\.pdf$/i, "") + " | Chord Scroller";
+    applySong(load("chordscroller:file:" + name));
+    save();   // straight away, in the current form, so old BPM settings never need converting again
     document.body.classList.add("loaded");
+    setListVisible(false);
     await render();
     resetToTop();
+    return true;
+  }
+
+  async function openFile(file) {
+    if (!file) return;
+    const data = new Uint8Array(await file.arrayBuffer());
+    const head = String.fromCharCode(...data.subarray(0, Math.min(data.length, 1024)));
+    if (!head.includes("%PDF-")) { alert("That doesn't look like a PDF."); return; }
+    if (await openBytes(file.name, data)) { await saveSong(file.name, data, file); refreshSongs(); }
   }
 
   // Where the sheet's first and last lines are: { first, last }, each a page number (from 0) and how far down it (0-1).
@@ -600,9 +704,12 @@
     countEl.textContent = txt;
     countEl.className = "show" + (go ? " go" : "");
   }
+  let listHiddenForPlay = false;
   function setPlayLabel() {
     ui.play.innerHTML = (st.playing || st.counting) ? "&#10074;&#10074; Pause" : "&#9654; Play";
     document.body.classList.toggle("playing", st.playing || st.counting);
+    if (st.playing || st.counting) { listHiddenForPlay = !$("songList").classList.contains("hidden"); setListVisible(false); }   // only remember it if it was showing; the toolbar (and its Songs button) slides away on phones
+    else if (listHiddenForPlay) { listHiddenForPlay = false; setListVisible(true); }
   }
 
   function play() {
@@ -717,6 +824,8 @@
 
   applySettings(load("chordscroller:last"));
   syncUi();
+  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+  refreshSongs();
 
 })();
 </script>
