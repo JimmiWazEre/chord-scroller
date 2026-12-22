@@ -145,6 +145,21 @@
   .set-song button { flex:none; }
   .set-song.missing { opacity:.6; }
   #setPanel .empty { color:var(--muted); padding:6px 2px; }
+  #openChoice { position:fixed; top:calc(var(--barh) + 8px); left:12px; z-index:10; display:flex; flex-direction:column; gap:6px;
+                background:var(--panel); border:1px solid #444a55; border-radius:10px; padding:10px; box-shadow:0 4px 16px #0008; }
+  #openChoice button { min-height:36px; padding:8px 14px; text-align:left; }
+  body.touch #openChoice button { min-height:48px; padding:12px; }
+  #serverPanel { position:fixed; top:calc(var(--barh) + 8px); left:12px; right:12px; max-width:520px; z-index:9;
+              background:var(--panel); border:1px solid #444a55; border-radius:10px; padding:10px 12px;
+              max-height:60vh; overflow:auto; box-shadow:0 4px 16px #0008; }
+  #serverPanel h2 { margin:2px 0 8px; font-size:16px; }
+  #serverMsg { color:var(--muted); padding:6px 2px; }
+  #serverItems { display:flex; flex-direction:column; gap:6px; }
+  .sheet { display:flex; align-items:center; padding:8px 10px; background:var(--panel2);
+          border:1px solid #444a55; border-radius:8px; cursor:pointer; min-height:36px; }
+  .sheet:hover { border-color:var(--accent); }
+  .sheet .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  body.touch .sheet { min-height:48px; padding:12px; }
   body.touch .set, body.touch .set-song { min-height:48px; padding:12px; }
   body.touch .set-song button, body.touch .set button { min-width:44px; min-height:44px; }
   #nextSong { background:var(--accent); color:#111; border-color:var(--accent); font-weight:700; }
@@ -193,6 +208,15 @@
 <div id="songList" aria-label="Saved songs">
   <h2>Songs</h2>
   <div id="songItems"></div>
+</div>
+<div id="openChoice" class="hidden" aria-label="Open a PDF">
+  <button id="openDevice" type="button">From this device</button>
+  <button id="openServer" type="button">From the home server</button>
+</div>
+<div id="serverPanel" class="hidden" aria-label="Home server sheets">
+  <h2>Home server</h2>
+  <div id="serverMsg"></div>
+  <div id="serverItems"></div>
 </div>
 <div id="setPanel" class="hidden" aria-label="Set lists">
   <h2>Sets</h2>
@@ -266,6 +290,7 @@
     len: $("lenBtn"), play: $("play"), trimv: $("trimv"), fname: $("fname"),
     guide: $("optGuide"), dark: $("optDark"), tap: $("optTap")
   };
+  const SHEETS_SERVER = "https://ownership-actually.tailfcde22.ts.net:8443";
   const READ_FRAC = 0.3;          // reading line sits 30% down the screen
   const ZOOMS = [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0];   // above 1.0: wider than the screen
   // touch screens get the phone layout; #touch / #notouch in the address forces it (for testing)
@@ -484,7 +509,57 @@
     const s = openSet(); if (!s) return;
     s.songs.push(name); saveSets(); renderSets(); setPanelVisible(true);
   }
-  function setPanelVisible(show) { if (show) $("songList").classList.add("hidden"); $("setPanel").classList.toggle("hidden", !show); }
+  function setPanelVisible(show) { if (show) { $("songList").classList.add("hidden"); $("serverPanel").classList.add("hidden"); $("openChoice").classList.add("hidden"); } $("setPanel").classList.toggle("hidden", !show); }
+  function serverPanelVisible(show) { if (show) { $("songList").classList.add("hidden"); $("setPanel").classList.add("hidden"); $("openChoice").classList.add("hidden"); } $("serverPanel").classList.toggle("hidden", !show); }
+  function hidePanels() { $("songList").classList.add("hidden"); $("setPanel").classList.add("hidden"); $("serverPanel").classList.add("hidden"); $("openChoice").classList.add("hidden"); }
+  function serverBase() { try { const v = localStorage.getItem("chordscroller:server"); if (v) return v.replace(/\/+$/, ""); } catch (e) {} return SHEETS_SERVER; }
+  // Fetch with a give-up time: a home server that never answers must not hang the app.
+  async function fetchTimeout(url, secs) {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), (secs || 8) * 1000);
+    try { return await fetch(url, { signal: ctl.signal }); } finally { clearTimeout(t); }
+  }
+  function serverMsg(txt) { const m = $("serverMsg"); if (m) m.textContent = txt; }
+  let serverLoading = false, sheetFetching = false;
+  async function loadServerList() {
+    if (serverLoading) return;
+    serverLoading = true;
+    serverPanelVisible(true);
+    serverMsg("Loading…"); $("serverItems").replaceChildren();
+    try {
+      const res = await fetchTimeout(serverBase() + "/sheets.json");
+      if (res.status === 403) { serverMsg("The home server refused this device."); return; }
+      if (!res.ok) throw new Error("bad status " + res.status);
+      const sheets = (await res.json()).sheets || [];
+      if (!sheets.length) { serverMsg("No sheets on the home server yet."); return; }
+      serverMsg("");
+      for (const s of sheets) {   // keep the server's A to Z order, and show the name only
+        const el = document.createElement("div"); el.className = "sheet";
+        const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = s.name; nm.title = s.name;
+        el.appendChild(nm);
+        el.onclick = () => openServerSheet(s);
+        $("serverItems").appendChild(el);
+      }
+    } catch (e) { serverMsg("The home server can't be reached."); }
+    finally { serverLoading = false; }
+  }
+  async function openServerSheet(s) {
+    if (sheetFetching || !s || !s.file) return;
+    sheetFetching = true;
+    serverMsg("Fetching…");
+    const name = /\.pdf$/i.test(s.name) ? s.name : s.name + ".pdf";
+    try {
+      const url = serverBase() + "/sheets/" + s.file.split("/").map(encodeURIComponent).join("/");
+      const res = await fetchTimeout(url);
+      if (!res.ok) throw new Error("bad status " + res.status);
+      const data = new Uint8Array(await res.arrayBuffer());
+      if (await openData(name, data)) serverMsg("");
+      else { serverPanelVisible(true); serverMsg("That sheet didn't download properly. Please try again."); }
+    } catch (e) {
+      serverPanelVisible(true);
+      serverMsg("That sheet couldn't be downloaded. Please try again.");
+    }
+    finally { sheetFetching = false; }
+  }
   function updateNext() {
     const s = openSet(), btn = $("nextSong"); if (!btn) return;
     const inSet = !!(s && st.doc && st.name && (setIdx >= 0 && s.songs[setIdx] === st.name || s.songs.includes(st.name)));
@@ -556,7 +631,7 @@
     setIdx = -1; saveSets(); renderSets(); refreshSongs();
   };
   $("nextSong").onclick = () => nextInSet();
-  const setListVisible = (show) => { if (show) $("setPanel").classList.add("hidden"); $("songList").classList.toggle("hidden", !show); };
+  const setListVisible = (show) => { if (show) { $("setPanel").classList.add("hidden"); $("serverPanel").classList.add("hidden"); $("openChoice").classList.add("hidden"); } $("songList").classList.toggle("hidden", !show); };
   $("songsBtn").onclick = () => setListVisible($("songList").classList.contains("hidden"));
 
   // Parse the PDF, then swap songs in one go, so nothing is saved or measured half in one and half in the other.
@@ -579,8 +654,7 @@
     applySong(load("chordscroller:file:" + name));
     save();   // straight away, in the current form, so old BPM settings never need converting again
     document.body.classList.add("loaded");
-    setListVisible(false);
-    setPanelVisible(false);
+    hidePanels();
     const os = openSet();
     if (!os || !os.songs.includes(name)) setIdx = -1;   // opened from the file picker or song list: first place in the set, if any
     else if (setIdx < 0 || os.songs[setIdx] !== name) setIdx = os.songs.indexOf(name);
@@ -590,12 +664,16 @@
     return true;
   }
 
+  async function openData(name, data, file) {   // the same checks and saving for a device file and a home server sheet
+    const head = String.fromCharCode(...data.subarray(0, Math.min(data.length, 1024)));
+    if (!head.includes("%PDF-")) { alert("That doesn't look like a PDF."); return false; }
+    if (await openBytes(name, data)) { await saveSong(name, data, file); refreshSongs(); return true; }
+    return false;
+  }
   async function openFile(file) {
     if (!file) return;
     const data = new Uint8Array(await file.arrayBuffer());
-    const head = String.fromCharCode(...data.subarray(0, Math.min(data.length, 1024)));
-    if (!head.includes("%PDF-")) { alert("That doesn't look like a PDF."); return; }
-    if (await openBytes(file.name, data)) { await saveSong(file.name, data, file); refreshSongs(); }
+    await openData(file.name, data, file);
   }
 
   // Where the sheet's first and last lines are: { first, last }, each a page number (from 0) and how far down it (0-1).
@@ -838,7 +916,7 @@
     countEl.textContent = txt;
     countEl.className = "show" + (go ? " go" : "");
   }
-  let listHiddenForPlay = false, setHiddenForPlay = false, playWasActive = false;
+  let listHiddenForPlay = false, setHiddenForPlay = false, serverHiddenForPlay = false, playWasActive = false;
   function setPlayLabel() {
     ui.play.innerHTML = (st.playing || st.counting) ? "&#10074;&#10074; Pause" : "&#9654; Play";
     document.body.classList.toggle("playing", st.playing || st.counting);
@@ -846,10 +924,12 @@
     if (active && !playWasActive) {   // play just started: remember which panels were showing, and hide them (the toolbar slides away on phones)
       listHiddenForPlay = !$("songList").classList.contains("hidden");
       setHiddenForPlay = !$("setPanel").classList.contains("hidden");
+      serverHiddenForPlay = !$("serverPanel").classList.contains("hidden");
     }
-    if (active) { setListVisible(false); setPanelVisible(false); }
+    if (active) { hidePanels(); }
     else if (listHiddenForPlay) { listHiddenForPlay = false; setListVisible(true); }
     if (!active && setHiddenForPlay) { setHiddenForPlay = false; setPanelVisible(true); }
+    if (!active && serverHiddenForPlay) { serverHiddenForPlay = false; serverPanelVisible(true); }
     playWasActive = active;
   }
 
@@ -914,7 +994,13 @@
   }).observe(document.body);
 
   // ---------- wiring ----------
-  $("openBtn").onclick = () => $("file").click();
+  $("openBtn").onclick = () => {
+    if (!$("openChoice").classList.contains("hidden")) { $("openChoice").classList.add("hidden"); return; }
+    $("songList").classList.add("hidden"); $("setPanel").classList.add("hidden"); $("serverPanel").classList.add("hidden");
+    $("openChoice").classList.remove("hidden");
+  };
+  $("openDevice").onclick = () => { $("openChoice").classList.add("hidden"); $("file").click(); };
+  $("openServer").onclick = () => { $("openChoice").classList.add("hidden"); loadServerList(); };
   $("file").onchange = (e) => { openFile(e.target.files[0]); e.target.value = ""; };
   ui.play.onclick = toggle;
   $("stop").onclick = () => stopAll(false);
@@ -932,9 +1018,9 @@
   ui.len.onclick = () => askLen(false);
   // A tap anywhere outside an open panel just closes it; the toolbar, the panels themselves and the length box keep their own taps.
   document.addEventListener("click", (e) => {
-    if (!e.target.closest || e.target.closest("#bar, #songList, #setPanel, #lenDlg")) return;
-    if (!$("songList").classList.contains("hidden") || !$("setPanel").classList.contains("hidden")) {
-      setListVisible(false); setPanelVisible(false); return;
+    if (!e.target.closest || e.target.closest("#bar, #songList, #setPanel, #serverPanel, #openChoice, #lenDlg")) return;
+    if (!$("songList").classList.contains("hidden") || !$("setPanel").classList.contains("hidden") || !$("serverPanel").classList.contains("hidden") || !$("openChoice").classList.contains("hidden")) {
+      hidePanels(); return;
     }
     if (e.target.closest("#scroller") && ui.tap.checked && st.doc) toggle();
   });
@@ -951,7 +1037,10 @@
     if (e.key === " ") { e.preventDefault(); if (t && t.blur) t.blur(); toggle(); }
     else if (e.key === "ArrowUp" && (st.playing || st.counting)) { e.preventDefault(); $("faster").click(); }
     else if (e.key === "ArrowDown" && (st.playing || st.counting)) { e.preventDefault(); $("slower").click(); }
-    else if (e.key === "Escape") { stopAll(false); }
+    else if (e.key === "Escape") {
+      if (!$("serverPanel").classList.contains("hidden") || !$("openChoice").classList.contains("hidden")) hidePanels();
+      else stopAll(false);
+    }
     else if (e.key === "=" || e.key === "+") { zoom(1); }
     else if (e.key === "-") { zoom(-1); }
     else if (e.key === "f" || e.key === "F") { toggleFs(); }
