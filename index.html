@@ -140,11 +140,11 @@
   #setPanel h3 { margin:12px 0 8px; font-size:14px; }
   #newSet { margin-bottom:10px; }
   #setList, #setSongs { display:flex; flex-direction:column; gap:6px; }
-  .set { display:flex; align-items:center; gap:8px; padding:8px 10px; background:var(--panel2);
+  #setList .set { display:flex; align-items:center; gap:8px; padding:8px 10px; background:var(--panel2);
          border:1px solid #444a55; border-radius:8px; cursor:pointer; min-height:36px; }
-  .set:hover { border-color:var(--accent); }
-  .set.open { border-color:var(--accent); }
-  .set .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #setList .set:hover { border-color:var(--accent); }
+  #setList .set.open { border-color:var(--accent); }
+  #setList .set .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .set-song { display:flex; align-items:center; gap:8px; padding:8px 10px; background:var(--panel2);
               border:1px solid #444a55; border-radius:8px; cursor:pointer; min-height:36px; }
   .set-song:hover { border-color:var(--accent); }
@@ -168,8 +168,8 @@
   .sheet .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .sheet .problem { color:var(--accent); font-size:13px; line-height:1.35; overflow-wrap:anywhere; }
   body.touch .sheet { min-height:48px; padding:12px; }
-  body.touch .set, body.touch .set-song { min-height:48px; padding:12px; }
-  body.touch .set-song button, body.touch .set button { min-width:44px; min-height:44px; }
+  body.touch #setList .set, body.touch .set-song { min-height:48px; padding:12px; }
+  body.touch .set-song button, body.touch #setList .set button { min-width:44px; min-height:44px; }
   #nextSong { background:var(--accent); color:#111; border-color:var(--accent); font-weight:700; }
   #drop li { margin:4px 0; }
 </style>
